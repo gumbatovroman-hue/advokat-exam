@@ -6,3 +6,4 @@ dist-ssr
 scripts/raw
 scripts/fpa-batches
 scripts/ticket-batches
+tsconfig.tsbuildinfo
