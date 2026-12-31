@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type { ExamAttempt, OralStudyStatus, ProgressState } from '../types/exam'
 import {
   createDefaultProgress,
@@ -7,13 +15,30 @@ import {
   loadProgress,
   saveProgress,
 } from '../lib/progressStore'
+import {
+  loadGistConfig,
+  saveGistConfig,
+  syncWithGist,
+  type GistSyncConfig,
+} from '../lib/gistSync'
 
 type Theme = 'light' | 'dark'
+export type SyncStatus = 'disconnected' | 'idle' | 'syncing' | 'synced' | 'error'
+
+export interface SyncState {
+  connected: boolean
+  status: SyncStatus
+  lastSyncedAt: string | null
+  error: string | null
+  gistId: string | null
+}
+
 const THEME_KEY = 'advokat-exam-theme'
 
 interface ProgressContextValue {
   progress: ProgressState
   theme: Theme
+  syncState: SyncState
   toggleTheme: () => void
   recordFpaAnswer: (questionId: number, correct: boolean) => void
   toggleFpaFavorite: (questionId: number) => void
@@ -25,6 +50,9 @@ interface ProgressContextValue {
   exportJson: () => string
   importJson: (raw: string) => { ok: true } | { ok: false; error: string }
   resetProgress: () => void
+  connectGistToken: (token: string) => Promise<{ ok: true } | { ok: false; error: string }>
+  disconnectGist: () => void
+  syncNow: () => Promise<{ ok: true } | { ok: false; error: string }>
 }
 
 const ProgressContext = createContext<ProgressContextValue | null>(null)
@@ -42,6 +70,19 @@ function loadInitialTheme(): Theme {
 export function ProgressProvider({ children }: { children: ReactNode }) {
   const [progress, setProgress] = useState<ProgressState>(() => loadProgress())
   const [theme, setTheme] = useState<Theme>(() => loadInitialTheme())
+  const [gistConfig, setGistConfig] = useState<GistSyncConfig | null>(() => loadGistConfig())
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
+    loadGistConfig() ? 'idle' : 'disconnected',
+  )
+  const [syncError, setSyncError] = useState<string | null>(null)
+
+  const progressRef = useRef(progress)
+  progressRef.current = progress
+  const configRef = useRef(gistConfig)
+  configRef.current = gistConfig
+  const isSyncingRef = useRef(false)
+  const skipNextAutoSyncRef = useRef(true)
+  const lastSyncEpochRef = useRef(0)
 
   useEffect(() => {
     saveProgress(progress)
@@ -60,6 +101,111 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
       // ignore
     }
   }, [theme])
+
+  const runSync = useCallback(
+    async (explicitConfig?: GistSyncConfig): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const cfg = explicitConfig ?? configRef.current
+      if (!cfg) return { ok: false, error: 'Синхронизация не подключена.' }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('idle')
+        return { ok: false, error: 'Нет подключения к интернету.' }
+      }
+      if (isSyncingRef.current) return { ok: true }
+
+      isSyncingRef.current = true
+      setSyncStatus('syncing')
+      setSyncError(null)
+
+      try {
+        const res = await syncWithGist(progressRef.current, cfg)
+        if (!res.ok) {
+          setSyncStatus('error')
+          setSyncError(res.error)
+          return { ok: false, error: res.error }
+        }
+
+        const updatedCfg: GistSyncConfig = {
+          token: cfg.token,
+          gistId: res.gistId,
+          lastSyncedAt: res.syncedAt,
+        }
+        saveGistConfig(updatedCfg)
+        setGistConfig(updatedCfg)
+        lastSyncEpochRef.current = Date.now()
+
+        // Avoid re-triggering debounced sync from the merged update
+        skipNextAutoSyncRef.current = true
+        setProgress(res.merged)
+        setSyncStatus('synced')
+        return { ok: true }
+      } finally {
+        isSyncingRef.current = false
+      }
+    },
+    [],
+  )
+
+  // Initial sync on app mount if connected
+  useEffect(() => {
+    if (configRef.current) {
+      void runSync(configRef.current)
+    }
+  }, [runSync])
+
+  // Debounced auto-sync on local progress changes (3s)
+  useEffect(() => {
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false
+      return
+    }
+    if (!configRef.current) return
+    const timer = window.setTimeout(() => {
+      void runSync()
+    }, 3000)
+    return () => window.clearTimeout(timer)
+  }, [progress, runSync])
+
+  // Sync on coming back online or returning to tab after >30s
+  useEffect(() => {
+    const handleOnline = () => {
+      if (configRef.current) void runSync()
+    }
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        configRef.current &&
+        Date.now() - lastSyncEpochRef.current > 30_000
+      ) {
+        void runSync()
+      }
+    }
+    window.addEventListener('online', handleOnline)
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [runSync])
+
+  const connectGistToken = useCallback(
+    async (rawToken: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const token = rawToken.trim()
+      if (!token) return { ok: false, error: 'Вставьте токен GitHub.' }
+      const newCfg: GistSyncConfig = { token, gistId: null, lastSyncedAt: null }
+      const res = await runSync(newCfg)
+      return res
+    },
+    [runSync],
+  )
+
+  const disconnectGist = useCallback(() => {
+    saveGistConfig(null)
+    setGistConfig(null)
+    setSyncStatus('disconnected')
+    setSyncError(null)
+  }, [])
+
+  const syncNow = useCallback(() => runSync(), [runSync])
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
@@ -109,6 +255,7 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
           [questionId]: {
             ...existing,
             favorite: !existing.favorite,
+            lastAnsweredAt: new Date().toISOString(),
           },
         },
       }
@@ -116,6 +263,7 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const recordExamAttempt = useCallback((attempt: ExamAttempt) => {
+    const now = new Date().toISOString()
     setProgress((prev) => {
       const updatedStats = { ...prev.fpaStats }
       for (const qid of attempt.wrongQuestionIds) {
@@ -130,6 +278,7 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
         updatedStats[qid] = {
           ...existing,
           inMistakes: true,
+          lastAnsweredAt: now,
         }
       }
       return {
@@ -240,11 +389,20 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
     setProgress(createDefaultProgress())
   }, [])
 
+  const syncState: SyncState = {
+    connected: Boolean(gistConfig),
+    status: syncStatus,
+    lastSyncedAt: gistConfig?.lastSyncedAt ?? null,
+    error: syncError,
+    gistId: gistConfig?.gistId ?? null,
+  }
+
   return (
     <ProgressContext.Provider
       value={{
         progress,
         theme,
+        syncState,
         toggleTheme,
         recordFpaAnswer,
         toggleFpaFavorite,
@@ -256,6 +414,9 @@ export function ProgressProvider({ children }: { children: ReactNode }) {
         exportJson,
         importJson,
         resetProgress,
+        connectGistToken,
+        disconnectGist,
+        syncNow,
       }}
     >
       {children}

@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { Link, NavLink, Outlet } from 'react-router-dom'
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -8,6 +8,9 @@ import {
   Sun,
   Moon,
   Scale,
+  Cloud,
+  CloudOff,
+  RefreshCw,
 } from 'lucide-react'
 import { useProgress } from '../context/ProgressContext'
 
@@ -20,7 +23,22 @@ const NAV_ITEMS = [
 ]
 
 export function Layout() {
-  const { theme, toggleTheme } = useProgress()
+  const { theme, toggleTheme, syncState } = useProgress()
+
+  const syncLabel = !syncState.connected
+    ? 'Синхронизация выкл.'
+    : syncState.status === 'syncing'
+      ? 'Синхронизация...'
+      : syncState.status === 'error'
+        ? 'Ошибка синка'
+        : 'Синхронизировано'
+
+  const SyncIcon =
+    !syncState.connected || syncState.status === 'error'
+      ? CloudOff
+      : syncState.status === 'syncing'
+        ? RefreshCw
+        : Cloud
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -58,7 +76,24 @@ export function Layout() {
           ))}
         </nav>
 
-        <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+        <div className="space-y-1 border-t border-slate-200 p-3 dark:border-slate-800">
+          <Link
+            to="/stats"
+            className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <span className="truncate">{syncLabel}</span>
+            <SyncIcon
+              className={`h-4 w-4 shrink-0 ${
+                syncState.status === 'syncing'
+                  ? 'animate-spin text-sky-600'
+                  : syncState.status === 'synced'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : syncState.status === 'error'
+                      ? 'text-rose-500'
+                      : 'text-slate-400'
+              }`}
+            />
+          </Link>
           <button
             type="button"
             onClick={toggleTheme}
@@ -78,14 +113,33 @@ export function Layout() {
           </div>
           <span className="text-sm font-semibold">Экзамен адвоката</span>
         </div>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label="Переключить тему"
-          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-        >
-          {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-        </button>
+        <div className="flex items-center gap-1">
+          <Link
+            to="/stats"
+            aria-label={syncLabel}
+            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <SyncIcon
+              className={`h-5 w-5 ${
+                syncState.status === 'syncing'
+                  ? 'animate-spin text-sky-600'
+                  : syncState.status === 'synced'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : syncState.status === 'error'
+                      ? 'text-rose-500'
+                      : 'text-slate-400'
+              }`}
+            />
+          </Link>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Переключить тему"
+            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}
